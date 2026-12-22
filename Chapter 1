@@ -1,0 +1,648 @@
+-- ========================================================
+-- 1. CARGAR RAYFIELD UI
+-- ========================================================
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+-- ========================================================
+-- 2. IDIOMA Y TEMAS DE COLOR
+-- ========================================================
+local CurrentLang = "ES" -- "ES" o "EN"
+
+local function L(esText, enText)
+	if CurrentLang == "EN" then
+		return enText .. " / " .. esText
+	end
+	return esText .. " / " .. enText
+end
+
+-- Temas predefinidos de Rayfield (con respaldo seguro)
+local ThemePresets = {
+	["Oscuro / Default"] = { Theme = "Default", Accent = Color3.fromRGB(0, 146, 214) },
+	["Ámbar / AmberGlow"] = { Theme = "AmberGlow", Accent = Color3.fromRGB(240, 130, 30) },
+	["Morado / Amethyst"] = { Theme = "Amethyst", Accent = Color3.fromRGB(120, 60, 150) },
+	["Claro / Light"] = { Theme = "Light", Accent = Color3.fromRGB(0, 146, 214) },
+	["Verde / Serenity"] = { Theme = "Serenity", Accent = Color3.fromRGB(32, 214, 29) }
+}
+
+local function applyMenuColor(presetName)
+	local preset = ThemePresets[presetName]
+	if not preset then
+		return
+	end
+
+	-- Intento oficial si la versión cargada expone ChangeTheme
+	pcall(function()
+		if typeof(Rayfield.ChangeTheme) == "function" then
+			Rayfield:ChangeTheme(preset.Theme)
+		end
+	end)
+
+	-- Respaldo visual suave sobre marcos/acentos de la ventana de churrasco Mickey
+	pcall(function()
+		for _, gui in ipairs(CoreGui:GetChildren()) do
+			if gui:IsA("ScreenGui") and string.find(string.lower(gui.Name), "rayfield") then
+				for _, desc in ipairs(gui:GetDescendants()) do
+					if desc:IsA("UIStroke") and desc.Color == Color3.fromRGB(0, 170, 255) then
+						desc.Color = preset.Accent
+					end
+				end
+			end
+		end
+	end)
+end
+
+-- ========================================================
+-- 3. CREAR VENTANA PRINCIPAL
+-- ========================================================
+local Window = Rayfield:CreateWindow({
+	Name = "churrasco Mickey | Rayfield UI",
+	LoadingTitle = "Cargando churrasco Mickey...",
+	LoadingSubtitle = "Por churrasco Mickey",
+	Theme = "Default",
+	ConfigurationSaving = {
+		Enabled = true,
+		FolderName = "ChurrascoMickeyConfig",
+		FileName = "Configuracion"
+	},
+	Discord = {
+		Enabled = false,
+		Invite = "",
+		RememberJoins = true
+	},
+	KeySystem = false
+})
+
+-- ========================================================
+-- 4. ESTADO Y UTILIDADES INTERNAS
+-- ========================================================
+local State = {
+	WalkSpeed = 16,
+	ForceSpeed = true, -- Reaplica WalkSpeed si el juego intenta resetearlo
+	JumpPower = 50,
+	ForceJump = false,
+	InfiniteJump = false,
+	NoclipEnabled = false,
+	FlyEnabled = false,
+	FlySpeed = 50,
+	XRayEnabled = false,
+	XRayTransparency = 0.65,
+	MickeyHighlightEnabled = false
+}
+
+local Connections = {}
+local OriginalTransparency = {}
+local OriginalCollide = {}
+local MickeyHighlight = nil
+local FlyBodyVelocity = nil
+local FlyBodyGyro = nil
+
+local function getHumanoid()
+	local character = LocalPlayer.Character
+	if not character then
+		return nil
+	end
+	return character:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRootPart()
+	local character = LocalPlayer.Character
+	if not character then
+		return nil
+	end
+	return character:FindFirstChild("HumanoidRootPart")
+end
+
+local function applyCharacterStats()
+	local humanoid = getHumanoid()
+	if not humanoid then
+		return
+	end
+	if State.ForceSpeed or State.WalkSpeed ~= 16 then
+		humanoid.WalkSpeed = State.WalkSpeed
+	end
+	if State.ForceJump or State.JumpPower ~= 50 then
+		humanoid.UseJumpPower = true
+		humanoid.JumpPower = State.JumpPower
+	end
+end
+
+-- Bucle persistente para evitar que el juego pise WalkSpeed / JumpPower
+local function startStatsLock()
+	if Connections.StatsLock then
+		Connections.StatsLock:Disconnect()
+		Connections.StatsLock = nil
+	end
+
+	Connections.StatsLock = RunService.Heartbeat:Connect(function()
+		local humanoid = getHumanoid()
+		if not humanoid then
+			return
+		end
+		if State.ForceSpeed and humanoid.WalkSpeed ~= State.WalkSpeed then
+			humanoid.WalkSpeed = State.WalkSpeed
+		end
+		if State.ForceJump then
+			if not humanoid.UseJumpPower then
+				humanoid.UseJumpPower = true
+			end
+			if humanoid.JumpPower ~= State.JumpPower then
+				humanoid.JumpPower = State.JumpPower
+			end
+		end
+	end)
+end
+
+-- Noclip: desactiva colisiones del personaje y restaura las originales al apagar
+local function restoreNoclipParts()
+	for part, wasCollidable in pairs(OriginalCollide) do
+		if part and part.Parent then
+			part.CanCollide = wasCollidable
+		end
+	end
+	table.clear(OriginalCollide)
+end
+
+local function setNoclip(enabled)
+	State.NoclipEnabled = enabled
+
+	if Connections.Noclip then
+		Connections.Noclip:Disconnect()
+		Connections.Noclip = nil
+	end
+
+	if not enabled then
+		restoreNoclipParts()
+		return
+	end
+
+	Connections.Noclip = RunService.Stepped:Connect(function()
+		local character = LocalPlayer.Character
+		if not character then
+			return
+		end
+		for _, obj in ipairs(character:GetDescendants()) do
+			if obj:IsA("BasePart") then
+				if OriginalCollide[obj] == nil then
+					OriginalCollide[obj] = obj.CanCollide
+				end
+				if obj.CanCollide then
+					obj.CanCollide = false
+				end
+			end
+		end
+	end)
+end
+
+-- Limpieza de vuelo
+local function stopFly()
+	if Connections.Fly then
+		Connections.Fly:Disconnect()
+		Connections.Fly = nil
+	end
+	if FlyBodyVelocity then
+		FlyBodyVelocity:Destroy()
+		FlyBodyVelocity = nil
+	end
+	if FlyBodyGyro then
+		FlyBodyGyro:Destroy()
+		FlyBodyGyro = nil
+	end
+	local humanoid = getHumanoid()
+	if humanoid then
+		humanoid.PlatformStand = false
+	end
+end
+
+-- Activación de vuelo usando BodyVelocity + BodyGyro
+local function startFly()
+	stopFly()
+	local root = getRootPart()
+	local humanoid = getHumanoid()
+	if not root or not humanoid then
+		return
+	end
+
+	humanoid.PlatformStand = true
+
+	local bv = Instance.new("BodyVelocity")
+	bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+	bv.Velocity = Vector3.zero
+	bv.Parent = root
+	FlyBodyVelocity = bv
+
+	local bg = Instance.new("BodyGyro")
+	bg.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+	bg.P = 1e4
+	bg.CFrame = root.CFrame
+	bg.Parent = root
+	FlyBodyGyro = bg
+
+	Connections.Fly = RunService.RenderStepped:Connect(function()
+		if not State.FlyEnabled then
+			return
+		end
+		local currentRoot = getRootPart()
+		local currentHumanoid = getHumanoid()
+		local camera = workspace.CurrentCamera
+		if not currentRoot or not currentHumanoid or not camera or not FlyBodyVelocity or not FlyBodyGyro then
+			return
+		end
+
+		local moveDir = currentHumanoid.MoveDirection
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+			moveDir += Vector3.new(0, 1, 0)
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+			moveDir -= Vector3.new(0, 1, 0)
+		end
+
+		if moveDir.Magnitude > 0 then
+			moveDir = moveDir.Unit
+		end
+
+		FlyBodyVelocity.Velocity = moveDir * State.FlySpeed
+		FlyBodyGyro.CFrame = CFrame.lookAt(currentRoot.Position, currentRoot.Position + camera.CFrame.LookVector)
+	end)
+end
+
+-- X-Ray: hace semitransparentes las partes del mapa sin alterar al personaje
+local function setXRay(enabled)
+	local character = LocalPlayer.Character
+	if enabled then
+		for _, obj in ipairs(workspace:GetDescendants()) do
+			if obj:IsA("BasePart") and (not character or not obj:IsDescendantOf(character)) then
+				if OriginalTransparency[obj] == nil then
+					OriginalTransparency[obj] = obj.LocalTransparencyModifier
+				end
+				obj.LocalTransparencyModifier = math.max(OriginalTransparency[obj], State.XRayTransparency)
+			end
+		end
+	else
+		for part, oldValue in pairs(OriginalTransparency) do
+			if part and part.Parent then
+				part.LocalTransparencyModifier = oldValue
+			end
+		end
+		table.clear(OriginalTransparency)
+	end
+end
+
+-- Opción Mickey: resalta ChristmasMickeyHat dentro de workspace.MickeyVisual
+local function setMickeyHighlight(enabled)
+	if MickeyHighlight then
+		MickeyHighlight:Destroy()
+		MickeyHighlight = nil
+	end
+
+	if not enabled then
+		return
+	end
+
+	local mickeyFolder = workspace:FindFirstChild("MickeyVisual")
+	if not mickeyFolder then
+		Rayfield:Notify({
+			Title = "Mickey",
+			Content = L("No se encontró workspace.MickeyVisual.", "workspace.MickeyVisual not found."),
+			Duration = 3
+		})
+		return
+	end
+
+	local objeto = mickeyFolder:FindFirstChild("ChristmasMickeyHat", true)
+	if objeto then
+		local highlight = Instance.new("Highlight")
+		highlight.Name = "MickeyRayfieldHighlight"
+		highlight.Adornee = objeto
+		highlight.FillColor = Color3.fromRGB(255, 0, 0)
+		highlight.OutlineColor = Color3.fromRGB(255, 0, 0)
+		highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		highlight.Parent = objeto
+		MickeyHighlight = highlight
+
+		Rayfield:Notify({
+			Title = "Mickey",
+			Content = L("ChristmasMickeyHat resaltado en rojo.", "ChristmasMickeyHat highlighted in red."),
+			Duration = 3
+		})
+	else
+		Rayfield:Notify({
+			Title = "Mickey",
+			Content = L("No se encontró ChristmasMickeyHat.", "ChristmasMickeyHat not found."),
+			Duration = 3
+		})
+	end
+end
+
+startStatsLock()
+
+-- Reaplicar ajustes al reaparecer el personaje
+Connections.CharacterAdded = LocalPlayer.CharacterAdded:Connect(function()
+	task.wait(0.25)
+	table.clear(OriginalCollide)
+	applyCharacterStats()
+	if State.NoclipEnabled then
+		setNoclip(true)
+	end
+	if State.FlyEnabled then
+		startFly()
+	end
+	if State.XRayEnabled then
+		setXRay(true)
+	end
+	if State.MickeyHighlightEnabled then
+		setMickeyHighlight(true)
+	end
+end)
+
+-- ========================================================
+-- 5. PESTAÑAS (TABS) BILINGÜES
+-- ========================================================
+
+-- 🏠 Inicio / Home
+local HomeTab = Window:CreateTab("Inicio / Home", 4483362458)
+HomeTab:CreateSection("Bienvenida / Welcome")
+
+HomeTab:CreateButton({
+	Name = "Mostrar Notificación / Show Notification",
+	Callback = function()
+		Rayfield:Notify({
+			Title = "¡Hola, churrasco Mickey! / Hi!",
+			Content = "Interfaz lista / Interface loaded.",
+			Duration = 3
+		})
+	end
+})
+
+HomeTab:CreateButton({
+	Name = "Restaurar Valores / Reset Defaults",
+	Callback = function()
+		State.WalkSpeed = 16
+		State.JumpPower = 50
+		State.ForceSpeed = false
+		State.ForceJump = false
+		State.FlySpeed = 50
+		State.FlyEnabled = false
+		State.NoclipEnabled = false
+		State.XRayEnabled = false
+		State.InfiniteJump = false
+
+		stopFly()
+		setNoclip(false)
+		setXRay(false)
+
+		local humanoid = getHumanoid()
+		if humanoid then
+			humanoid.WalkSpeed = 16
+			humanoid.JumpPower = 50
+		end
+
+		Rayfield:Notify({
+			Title = "Restaurado / Reset",
+			Content = "Valores base aplicados / Base values restored.",
+			Duration = 3
+		})
+	end
+})
+
+-- 👤 Jugador / Player
+local PlayerTab = Window:CreateTab("Jugador / Player", 4483362458)
+PlayerTab:CreateSection("Velocidad y Salto / Speed & Jump")
+
+PlayerTab:CreateToggle({
+	Name = "Forzar Velocidad / Force Speed (Anti-Reset)",
+	CurrentValue = true,
+	Flag = "ForceSpeedToggle",
+	Callback = function(Value)
+		State.ForceSpeed = Value
+		if Value then
+			applyCharacterStats()
+		end
+	end
+})
+
+PlayerTab:CreateSlider({
+	Name = "Velocidad / Walk Speed",
+	Range = {16, 150},
+	Increment = 1,
+	Suffix = " Speed",
+	CurrentValue = 16,
+	Flag = "SpeedSlider",
+	Callback = function(Value)
+		State.WalkSpeed = Value
+		applyCharacterStats()
+	end
+})
+
+PlayerTab:CreateToggle({
+	Name = "Forzar Salto / Force Jump (Anti-Reset)",
+	CurrentValue = false,
+	Flag = "ForceJumpToggle",
+	Callback = function(Value)
+		State.ForceJump = Value
+		if Value then
+			applyCharacterStats()
+		end
+	end
+})
+
+PlayerTab:CreateSlider({
+	Name = "Potencia de Salto / Jump Power",
+	Range = {50, 200},
+	Increment = 1,
+	Suffix = " Jump",
+	CurrentValue = 50,
+	Flag = "JumpSlider",
+	Callback = function(Value)
+		State.JumpPower = Value
+		applyCharacterStats()
+	end
+})
+
+PlayerTab:CreateToggle({
+	Name = "Salto Infinito / Infinite Jump",
+	CurrentValue = false,
+	Flag = "InfJumpToggle",
+	Callback = function(Value)
+		State.InfiniteJump = Value
+		if Connections.InfJump then
+			Connections.InfJump:Disconnect()
+			Connections.InfJump = nil
+		end
+
+		if Value then
+			Connections.InfJump = UserInputService.JumpRequest:Connect(function()
+				local humanoid = getHumanoid()
+				if humanoid and State.InfiniteJump then
+					humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+				end
+			end)
+		end
+	end
+})
+
+PlayerTab:CreateSection("Colisiones y Vuelo / Collisions & Fly")
+
+PlayerTab:CreateToggle({
+	Name = "Noclip / Noclip (Walk Through Walls)",
+	CurrentValue = false,
+	Flag = "NoclipToggle",
+	Callback = function(Value)
+		setNoclip(Value)
+	end
+})
+
+PlayerTab:CreateToggle({
+	Name = "Vuelo / Fly (Joystick / WASD)",
+	CurrentValue = false,
+	Flag = "FlyToggle",
+	Callback = function(Value)
+		State.FlyEnabled = Value
+		if Value then
+			startFly()
+		else
+			stopFly()
+		end
+	end
+})
+
+PlayerTab:CreateSlider({
+	Name = "Velocidad de Vuelo / Fly Speed",
+	Range = {15, 200},
+	Increment = 5,
+	Suffix = " Studs/s",
+	CurrentValue = 50,
+	Flag = "FlySpeedSlider",
+	Callback = function(Value)
+		State.FlySpeed = Value
+	end
+})
+
+-- 🔎 Visuales / Visuals
+local VisualTab = Window:CreateTab("Visuales / Visuals", 4483362458)
+VisualTab:CreateSection("X-Ray / X-Ray")
+
+VisualTab:CreateToggle({
+	Name = "X-Ray / X-Ray (See-Through Map)",
+	CurrentValue = false,
+	Flag = "XRayToggle",
+	Callback = function(Value)
+		State.XRayEnabled = Value
+		setXRay(Value)
+	end
+})
+
+VisualTab:CreateSlider({
+	Name = "Transparencia X-Ray / X-Ray Transparency",
+	Range = {0.2, 0.95},
+	Increment = 0.05,
+	Suffix = "",
+	CurrentValue = 0.65,
+	Flag = "XRayTransparencySlider",
+	Callback = function(Value)
+		State.XRayTransparency = Value
+		if State.XRayEnabled then
+			setXRay(true)
+		end
+	end
+})
+
+VisualTab:CreateSection("Objetivos / Targets")
+
+VisualTab:CreateToggle({
+	Name = "Mickey / Mickey Highlight",
+	CurrentValue = false,
+	Flag = "MickeyToggle",
+	Callback = function(Value)
+		State.MickeyHighlightEnabled = Value
+		setMickeyHighlight(Value)
+	end
+})
+
+-- ⚙️ Ajustes / Settings
+local ConfigTab = Window:CreateTab("Ajustes / Settings", 4483362458)
+ConfigTab:CreateSection("Apariencia e Idioma / Appearance & Language")
+
+ConfigTab:CreateDropdown({
+	Name = "Idioma / Language",
+	Options = { "Español (ES)", "English (EN)" },
+	CurrentOption = { "Español (ES)" },
+	MultipleOptions = false,
+	Flag = "LanguageDropdown",
+	Callback = function(Option)
+		local selected = typeof(Option) == "table" and Option[1] or Option
+		CurrentLang = (selected == "English (EN)") and "EN" or "ES"
+		Rayfield:Notify({
+			Title = "Idioma / Language",
+			Content = "Prioridad: " .. tostring(selected),
+			Duration = 2.5
+		})
+	end
+})
+
+ConfigTab:CreateDropdown({
+	Name = "Color del Menú / Menu Color",
+	Options = {
+		"Oscuro / Default",
+		"Ámbar / AmberGlow",
+		"Morado / Amethyst",
+		"Claro / Light",
+		"Verde / Serenity"
+	},
+	CurrentOption = { "Oscuro / Default" },
+	MultipleOptions = false,
+	Flag = "MenuColorDropdown",
+	Callback = function(Option)
+		local selected = typeof(Option) == "table" and Option[1] or Option
+		applyMenuColor(selected)
+		Rayfield:Notify({
+			Title = "Color / Theme",
+			Content = "Tema: " .. tostring(selected),
+			Duration = 2.5
+		})
+	end
+})
+
+ConfigTab:CreateSection("Configuración y Cierre / Config & Close")
+
+ConfigTab:CreateButton({
+	Name = "Guardar Configuración / Save Config",
+	Callback = function()
+		Rayfield:Notify({
+			Title = "Configuración / Config",
+			Content = "Guardado automático por Flags / Auto-saved via Flags.",
+			Duration = 3
+		})
+	end
+})
+
+ConfigTab:CreateButton({
+	Name = "Cerrar Interfaz / Close UI",
+	Callback = function()
+		State.FlyEnabled = false
+		State.NoclipEnabled = false
+		State.XRayEnabled = false
+		State.InfiniteJump = false
+		State.MickeyHighlightEnabled = false
+
+		stopFly()
+		setNoclip(false)
+		setXRay(false)
+		setMickeyHighlight(false)
+
+		for key, conn in pairs(Connections) do
+			if conn then
+				conn:Disconnect()
+				Connections[key] = nil
+			end
+		end
+
+		Rayfield:Destroy()
+	end
+})
