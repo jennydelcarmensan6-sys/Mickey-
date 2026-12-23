@@ -768,5 +768,17 @@ ConfigTab:CreateButton({
 		end
 
 		Rayfield:Destroy()
-	end
-})
+	end 
+}) local minnie = workspace:FindFirstChild("MinnieVisual")
+
+if minnie then
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "MinnieHighlight"
+    highlight.Adornee = minnie
+    highlight.FillColor = Color3.fromRGB(255, 0, 0)
+    highlight.OutlineColor = Color3.fromRGB(255, 0, 0)
+    highlight.FillTransparency = 0.65
+    highlight.OutlineTransparency = 0
+    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    highlight.Parent = minnie
+end
