@@ -2,6 +2,7 @@
 -- 1. CARGAR RAYFIELD UI
 -- ========================================================
 local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
@@ -37,14 +38,12 @@ local function applyMenuColor(presetName)
 		return
 	end
 
-	-- Intento oficial si la versión cargada expone ChangeTheme
 	pcall(function()
 		if typeof(Rayfield.ChangeTheme) == "function" then
 			Rayfield:ChangeTheme(preset.Theme)
 		end
 	end)
 
-	-- Respaldo visual suave sobre marcos/acentos de la ventana de churrasco Mickey
 	pcall(function()
 		for _, gui in ipairs(CoreGui:GetChildren()) do
 			if gui:IsA("ScreenGui") and string.find(string.lower(gui.Name), "rayfield") then
@@ -84,7 +83,7 @@ local Window = Rayfield:CreateWindow({
 -- ========================================================
 local State = {
 	WalkSpeed = 16,
-	ForceSpeed = true, -- Reaplica WalkSpeed si el juego intenta resetearlo
+	ForceSpeed = true,
 	JumpPower = 50,
 	ForceJump = false,
 	InfiniteJump = false,
@@ -93,15 +92,22 @@ local State = {
 	FlySpeed = 50,
 	XRayEnabled = false,
 	XRayTransparency = 0.65,
-	MickeyHighlightEnabled = false
+	MickeyHighlightEnabled = false,
+	HidingESPEnabled = false,
+	InstaPromptEnabled = false
 }
 
 local Connections = {}
 local OriginalTransparency = {}
 local OriginalCollide = {}
+local OriginalHoldDurations = {}
+local HidingHighlights = {}
 local MickeyHighlight = nil
 local FlyBodyVelocity = nil
 local FlyBodyGyro = nil
+
+local HIDING_KEYWORDS = { "barrel", "bed", "sack", "bag", "coal" }
+local HIDING_COLOR = Color3.fromRGB(255, 200, 0)
 
 local function getHumanoid()
 	local character = LocalPlayer.Character
@@ -133,7 +139,6 @@ local function applyCharacterStats()
 	end
 end
 
--- Bucle persistente para evitar que el juego pise WalkSpeed / JumpPower
 local function startStatsLock()
 	if Connections.StatsLock then
 		Connections.StatsLock:Disconnect()
@@ -159,7 +164,6 @@ local function startStatsLock()
 	end)
 end
 
--- Noclip: desactiva colisiones del personaje y restaura las originales al apagar
 local function restoreNoclipParts()
 	for part, wasCollidable in pairs(OriginalCollide) do
 		if part and part.Parent then
@@ -200,7 +204,6 @@ local function setNoclip(enabled)
 	end)
 end
 
--- Limpieza de vuelo
 local function stopFly()
 	if Connections.Fly then
 		Connections.Fly:Disconnect()
@@ -220,7 +223,6 @@ local function stopFly()
 	end
 end
 
--- Activación de vuelo usando BodyVelocity + BodyGyro
 local function startFly()
 	stopFly()
 	local root = getRootPart()
@@ -250,7 +252,7 @@ local function startFly()
 		end
 		local currentRoot = getRootPart()
 		local currentHumanoid = getHumanoid()
-		local camera = workspace.CurrentCamera
+		local camera = Workspace.CurrentCamera
 		if not currentRoot or not currentHumanoid or not camera or not FlyBodyVelocity or not FlyBodyGyro then
 			return
 		end
@@ -272,11 +274,10 @@ local function startFly()
 	end)
 end
 
--- X-Ray: hace semitransparentes las partes del mapa sin alterar al personaje
 local function setXRay(enabled)
 	local character = LocalPlayer.Character
 	if enabled then
-		for _, obj in ipairs(workspace:GetDescendants()) do
+		for _, obj in ipairs(Workspace:GetDescendants()) do
 			if obj:IsA("BasePart") and (not character or not obj:IsDescendantOf(character)) then
 				if OriginalTransparency[obj] == nil then
 					OriginalTransparency[obj] = obj.LocalTransparencyModifier
@@ -294,7 +295,7 @@ local function setXRay(enabled)
 	end
 end
 
--- Opción Mickey: resalta ChristmasMickeyHat dentro de workspace.MickeyVisual
+-- Opción Mickey: resalta workspace.MickeyVisual con MickeyESP
 local function setMickeyHighlight(enabled)
 	if MickeyHighlight then
 		MickeyHighlight:Destroy()
@@ -305,44 +306,131 @@ local function setMickeyHighlight(enabled)
 		return
 	end
 
-	local mickeyFolder = workspace:FindFirstChild("MickeyVisual")
-	if not mickeyFolder then
-		Rayfield:Notify({
-			Title = "Mickey",
-			Content = L("No se encontró workspace.MickeyVisual.", "workspace.MickeyVisual not found."),
-			Duration = 3
-		})
-		return
-	end
-
-	local objeto = mickeyFolder:FindFirstChild("ChristmasMickeyHat", true)
-	if objeto then
+	local mickey = Workspace:FindFirstChild("MickeyVisual")
+	if mickey then
 		local highlight = Instance.new("Highlight")
-		highlight.Name = "MickeyRayfieldHighlight"
-		highlight.Adornee = objeto
+		highlight.Name = "MickeyESP"
+		highlight.Adornee = mickey
 		highlight.FillColor = Color3.fromRGB(255, 0, 0)
 		highlight.OutlineColor = Color3.fromRGB(255, 0, 0)
+		highlight.FillTransparency = 0.65
+		highlight.OutlineTransparency = 0
 		highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-		highlight.Parent = objeto
+		highlight.Parent = mickey
 		MickeyHighlight = highlight
 
 		Rayfield:Notify({
 			Title = "Mickey",
-			Content = L("ChristmasMickeyHat resaltado en rojo.", "ChristmasMickeyHat highlighted in red."),
+			Content = L("MickeyESP activado en rojo.", "MickeyESP enabled in red."),
 			Duration = 3
 		})
 	else
 		Rayfield:Notify({
 			Title = "Mickey",
-			Content = L("No se encontró ChristmasMickeyHat.", "ChristmasMickeyHat not found."),
+			Content = L("No se encontró workspace.MickeyVisual.", "workspace.MickeyVisual not found."),
 			Duration = 3
 		})
 	end
 end
 
+local function clearHidingHighlights()
+	for object, highlight in pairs(HidingHighlights) do
+		if highlight then
+			highlight:Destroy()
+		end
+		HidingHighlights[object] = nil
+	end
+end
+
+local function scanHidingESP()
+	if not State.HidingESPEnabled then
+		return
+	end
+
+	for _, object in ipairs(Workspace:GetDescendants()) do
+		if (object:IsA("Model") or object:IsA("BasePart")) and not HidingHighlights[object] then
+			local name = string.lower(object.Name)
+			for _, keyword in ipairs(HIDING_KEYWORDS) do
+				if string.find(name, keyword, 1, true) then
+					local highlight = Instance.new("Highlight")
+					highlight.Name = "HidingESP_Highlight"
+					highlight.Adornee = object
+					highlight.FillColor = HIDING_COLOR
+					highlight.OutlineColor = HIDING_COLOR
+					highlight.FillTransparency = 0.65
+					highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+					highlight.Parent = CoreGui
+					HidingHighlights[object] = highlight
+					break
+				end
+			end
+		end
+	end
+end
+
+local function setHidingESP(enabled)
+	State.HidingESPEnabled = enabled
+
+	if Connections.HidingESPLoop then
+		task.cancel(Connections.HidingESPLoop)
+		Connections.HidingESPLoop = nil
+	end
+
+	if not enabled then
+		clearHidingHighlights()
+		return
+	end
+
+	scanHidingESP()
+	Connections.HidingESPLoop = task.spawn(function()
+		while State.HidingESPEnabled do
+			scanHidingESP()
+			task.wait(2)
+		end
+	end)
+end
+
+local function applyPrompt(prompt)
+	if not prompt:IsA("ProximityPrompt") then
+		return
+	end
+	if State.InstaPromptEnabled then
+		if OriginalHoldDurations[prompt] == nil then
+			OriginalHoldDurations[prompt] = prompt.HoldDuration
+		end
+		prompt.HoldDuration = 0
+	end
+end
+
+local function setInstaPrompt(enabled)
+	State.InstaPromptEnabled = enabled
+
+	if Connections.InstaPromptAdded then
+		Connections.InstaPromptAdded:Disconnect()
+		Connections.InstaPromptAdded = nil
+	end
+
+	if enabled then
+		for _, object in ipairs(Workspace:GetDescendants()) do
+			applyPrompt(object)
+		end
+		Connections.InstaPromptAdded = Workspace.DescendantAdded:Connect(function(object)
+			if State.InstaPromptEnabled then
+				applyPrompt(object)
+			end
+		end)
+	else
+		for prompt, duration in pairs(OriginalHoldDurations) do
+			if prompt and prompt.Parent then
+				prompt.HoldDuration = duration
+			end
+		end
+		table.clear(OriginalHoldDurations)
+	end
+end
+
 startStatsLock()
 
--- Reaplicar ajustes al reaparecer el personaje
 Connections.CharacterAdded = LocalPlayer.CharacterAdded:Connect(function()
 	task.wait(0.25)
 	table.clear(OriginalCollide)
@@ -358,6 +446,12 @@ Connections.CharacterAdded = LocalPlayer.CharacterAdded:Connect(function()
 	end
 	if State.MickeyHighlightEnabled then
 		setMickeyHighlight(true)
+	end
+	if State.HidingESPEnabled then
+		setHidingESP(true)
+	end
+	if State.InstaPromptEnabled then
+		setInstaPrompt(true)
 	end
 end)
 
@@ -392,10 +486,14 @@ HomeTab:CreateButton({
 		State.NoclipEnabled = false
 		State.XRayEnabled = false
 		State.InfiniteJump = false
+		State.MickeyHighlightEnabled = false
 
 		stopFly()
 		setNoclip(false)
 		setXRay(false)
+		setMickeyHighlight(false)
+		setHidingESP(false)
+		setInstaPrompt(false)
 
 		local humanoid = getHumanoid()
 		if humanoid then
@@ -556,12 +654,32 @@ VisualTab:CreateSlider({
 VisualTab:CreateSection("Objetivos / Targets")
 
 VisualTab:CreateToggle({
-	Name = "Mickey / Mickey Highlight",
+	Name = "Mickey / Mickey ESP",
 	CurrentValue = false,
 	Flag = "MickeyToggle",
 	Callback = function(Value)
 		State.MickeyHighlightEnabled = Value
 		setMickeyHighlight(Value)
+	end
+})
+
+VisualTab:CreateToggle({
+	Name = "🔎 Hiding ESP / Escondites",
+	CurrentValue = false,
+	Flag = "HidingESPToggle",
+	Callback = function(Value)
+		setHidingESP(Value)
+	end
+})
+
+VisualTab:CreateSection("Interacción / Prompts")
+
+VisualTab:CreateToggle({
+	Name = "⚙️ Insta Prompt / Instant Interact",
+	CurrentValue = false,
+	Flag = "InstaPromptToggle",
+	Callback = function(Value)
+		setInstaPrompt(Value)
 	end
 })
 
@@ -635,10 +753,16 @@ ConfigTab:CreateButton({
 		setNoclip(false)
 		setXRay(false)
 		setMickeyHighlight(false)
+		setHidingESP(false)
+		setInstaPrompt(false)
 
 		for key, conn in pairs(Connections) do
 			if conn then
-				conn:Disconnect()
+				if typeof(conn) == "thread" then
+					task.cancel(conn)
+				else
+					conn:Disconnect()
+				end
 				Connections[key] = nil
 			end
 		end
